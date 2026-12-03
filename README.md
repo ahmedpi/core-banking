@@ -261,6 +261,12 @@ mvn test
 * [x] **LLM Risk Scoring (`Spring AI`)**: Integrate `ChatClient` (backed by local **Ollama** in Docker Compose or **OpenAI**) with structured output mapping into an immutable `FraudAssessment` Java Record (`riskScore >= 75` triggers high-risk alerts).
 
 ### Phase 4: API Hardening & Cloud-Native Readiness — 🚧 Next Steps
-* [ ] **HTTP Idempotency Keys**: Enforce a client-generated `Idempotency-Key` header on `POST /api/v1/transfers` backed by a `V4` persistence table to return cached responses for retried client requests without duplicate ledger debits.
+* [x] **HTTP Idempotency Keys**: Enforce a client-generated `Idempotency-Key` header on `POST /api/v1/transfers` backed by a `V4` persistence table to return cached responses for retried client requests without duplicate ledger debits.
 * [ ] **Observability & Distributed Tracing**: Export OpenTelemetry traces, Micrometer metrics (outbox lag, LLM latency, fallback rate, and fraud alert counts), and Prometheus/Grafana dashboards.
 * [ ] **Resilience4j Circuit Breaker**: Wrap external LLM calls with explicit circuit-breaking and bulkhead isolation to short-circuit immediately during prolonged Ollama/provider outages.
+
+### Phase 5: Interactive AI Customer Support Assistant (`Spring AI` + Tool Calling) — ✅ Completed
+* [x] **Dedicated Support `ChatClient` & Sliding-Window Memory (`OllamaClientConfig`)**: Configured an isolated `supportChatClient` bean overriding global JSON options for natural conversational text (`temperature: 0.2`, `num-predict: 350`, `num-ctx: 2048`), wired with `MessageChatMemoryAdvisor` and a 10-message `MessageWindowChatMemory` keyed by `conversationId`.
+* [x] **Account-Scoped & Deterministic Tool Calling (`BankingSupportTools`)**: Exposed read-only SQL Server tools (`getAccountBalance`, `getRecentTransactions`, `checkRecentFraudAlerts`) bound via `ToolContext` to the caller's verified `accountNumber`, plus `simulateTransferRisk` to offload `BigDecimal` fraud-tier calculations deterministically from `llama3.2` to Java.
+* [x] **System Guardrails & Anti-Hallucination Rules**: Enforced strict scope, cross-account privacy boundaries, and tool-first accuracy instructions preventing threshold guessing or raw tool-JSON output leakage.
+* [x] **Resilient Support Chat Endpoint (`POST /api/v1/support/chat`)**: Implemented `SupportChatController` and `SupportChatService` with compact-constructor DTO validation (`SupportChatRequest` / `SupportChatResponse`), fail-fast Ollama timeout handling, and graceful fallback responses.
