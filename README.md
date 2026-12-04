@@ -11,7 +11,7 @@ scalability.
 
 ---
 
-## 🛠️ Tech Stack & Architectural Highlights
+## Tech Stack & Architectural Highlights
 
 * **Java 21 LTS & Spring Boot 4.x**: Clean layered architecture leveraging **Java Records** for immutable Data Transfer
   Objects (DTOs) and domain event contracts.
@@ -38,7 +38,7 @@ scalability.
 
 ---
 
-## 🛡️ Tiered Fraud Risk Scoring Engine
+## Tiered Fraud Risk Scoring Engine
 
 Transfers are evaluated in real time against single-transaction amounts and 1-hour rolling account velocity metrics before deciding whether to short-circuit or invoke the local Ollama LLM:
 
@@ -56,7 +56,7 @@ Transfers are evaluated in real time against single-transaction amounts and 1-ho
 
 ---
 
-## 🏛️ Domain & Outbox Architecture Schema
+## Domain & Outbox Architecture Schema
 
 ### 1. `accounts` Table
 
@@ -93,7 +93,7 @@ Transactional event staging log ensuring at-least-once Kafka delivery:
 
 ---
 
-## 🚀 Local Installation & Quick Start
+## Local Installation & Quick Start
 
 ### Prerequisites
 
@@ -157,7 +157,7 @@ docker compose up -d
 * **Manual Kafka Acknowledgment:** Consumer group `finflow-ai-fraud-detector` runs with `enable-auto-commit: false` and `ack-mode: manual`, ensuring offsets are committed only after fraud evaluation and alert persistence succeed.
 
 ---
-## 🌐 REST API Specifications
+## REST API Specifications
 
 ### Execute Peer-to-Peer Transfer
 
@@ -189,7 +189,7 @@ docker compose up -d
 
 ---
 
-## 🔍 Local Verification (Database, Kafka & AI Fraud Alerts)
+## Local Verification (Database, Kafka & AI Fraud Alerts)
 
 ### 1. List all tables and row counts in `finflow`:
 
@@ -248,24 +248,24 @@ mvn test
 
 ---
 
-## 🗺️ Production Roadmap
+## Production Roadmap
 
-### Phase 2: Automated Integration & Concurrency Verification (`Testcontainers`) — ✅ Completed
+### Phase 2: Automated Integration & Concurrency Verification (`Testcontainers`)
 * [x] **Containerized Infrastructure**: Spin up ephemeral **Microsoft SQL Server 2022** and **Apache Kafka 3.9 (KRaft)** instances via JUnit 5 `@Testcontainers` with automatic Flyway migration execution.
 * [x] **Bidirectional Concurrency Stress Suite**: Execute multi-threaded transfers (`ACC123 <-> ACC456`) synchronized via `CountDownLatch` to prove deterministic lock ordering prevents deadlocks and double-spending under high load.
 * [x] **End-to-End Outbox Verification**: Assert atomic ledger-to-outbox persistence, rollback integrity on insufficient funds, and asynchronous relay delivery to `finflow.transfers.completed` using **Awaitility**.
 
-### Phase 3: Resilient Event Consumption & Spring AI Anomaly Detection — ✅ Completed
+### Phase 3: Resilient Event Consumption & Spring AI Anomaly Detection
 * [x] **Resilient Kafka Consumer (`TransactionAnomalyConsumer`)**: Consume `TransferCompletedEvent` messages with manual offset commits (`ack-mode: manual`), non-blocking retry topics (`@RetryableTopic`), and Dead Letter Topic (`finflow.transfers.completed-dlt`) routing.
 * [x] **Consumer Idempotency & Velocity Context**: Persist alerts into a Flyway-managed `fraud_alerts` table (`V3`) with unique transaction constraints while querying 1-hour account transfer velocity to enrich risk evaluation.
 * [x] **LLM Risk Scoring (`Spring AI`)**: Integrate `ChatClient` (backed by local **Ollama** in Docker Compose or **OpenAI**) with structured output mapping into an immutable `FraudAssessment` Java Record (`riskScore >= 75` triggers high-risk alerts).
 
-### Phase 4: API Hardening & Cloud-Native Readiness — 🚧 Next Steps
+### Phase 4: API Hardening & Cloud-Native Readiness — Next Steps
 * [x] **HTTP Idempotency Keys**: Enforce a client-generated `Idempotency-Key` header on `POST /api/v1/transfers` backed by a `V4` persistence table to return cached responses for retried client requests without duplicate ledger debits.
 * [ ] **Observability & Distributed Tracing**: Export OpenTelemetry traces, Micrometer metrics (outbox lag, LLM latency, fallback rate, and fraud alert counts), and Prometheus/Grafana dashboards.
 * [ ] **Resilience4j Circuit Breaker**: Wrap external LLM calls with explicit circuit-breaking and bulkhead isolation to short-circuit immediately during prolonged Ollama/provider outages.
 
-### Phase 5: Interactive AI Customer Support Assistant (`Spring AI` + Tool Calling) — 🚧 Next Steps
+### Phase 5: Interactive AI Customer Support Assistant (`Spring AI` + Tool Calling) — Next Steps
 * [x] **Dedicated Support `ChatClient` & Sliding-Window Memory (`OllamaClientConfig`)**: Configured an isolated `supportChatClient` bean overriding global JSON options for natural conversational text (`temperature: 0.2`, `num-predict: 350`, `num-ctx: 2048`), wired with `MessageChatMemoryAdvisor` and a 10-message `MessageWindowChatMemory` keyed by `conversationId`.
 * [x] **Account-Scoped & Deterministic Tool Calling (`BankingSupportTools`)**: Exposed read-only SQL Server tools (`getAccountBalance`, `getRecentTransactions`, `checkRecentFraudAlerts`) bound via `ToolContext` to the caller's verified `accountNumber`, plus `simulateTransferRisk` to offload `BigDecimal` fraud-tier calculations deterministically from `llama3.2` to Java.
 * [x] **System Guardrails & Anti-Hallucination Rules**: Enforced strict scope, cross-account privacy boundaries, and tool-first accuracy instructions preventing threshold guessing or raw tool-JSON output leakage.
