@@ -1,95 +1,78 @@
 # FinFlow: Event-Driven Core-Banking Microservice
 
-**FinFlow** is a modern, enterprise-grade core-banking transaction service engineered to process atomic,
-high-concurrency peer-to-peer (P2P) money transfers, guarantee reliable event delivery via the **Transactional Outbox
-Pattern** and **Apache Kafka**, and perform **real-time AI-powered fraud risk scoring** using **Spring AI** and local
-**Ollama** LLMs with automatic deterministic rule-based fallback.
-
-This project demonstrates production-ready **Java 21**, **Spring Boot 4**, and **Spring AI 2** architecture patterns
-designed for financial data integrity, fault-tolerant event processing, structured LLM evaluation, and cloud-native
-scalability.
+**FinFlow** is a core-banking microservice for peer-to-peer (P2P) money transfers with real-time fraud scoring. It uses the **Transactional Outbox pattern** with **Apache Kafka** for reliable event delivery, and combines deterministic rules with a local **Ollama** LLM (via **Spring AI**) to evaluate transfer risk.
 
 ---
 
-## Tech Stack & Architectural Highlights
+## Tech Stack & Architecture
 
-* **Java 21 LTS & Spring Boot 4.x**: Clean layered architecture leveraging **Java Records** for immutable Data Transfer
-  Objects (DTOs) and domain event contracts.
-* **Multi-User Concurrency & Deadlock Prevention**:
-    * Explicit **Pessimistic Write Locks** (`@Lock(LockModeType.PESSIMISTIC_WRITE)`) prevent double-spending and lost
-      updates.
-    * **Deterministic Lexicographical Lock Ordering** sorts source and target account numbers prior to row acquisition,
-      eliminating circular database deadlocks under bidirectional concurrent load.
-* **ACID Compliance & UTC Precision**: Enforces `Isolation.REPEATABLE_READ` transactions with full rollback guarantees
-  and UTC `Instant` timestamps.
-* **Transactional Outbox Pattern**: Atomically persists `TransferCompletedEvent` records into an `outbox_events` table
-  within the same SQL transaction as the ledger update, preventing dual-write inconsistencies between SQL Server and
-  Kafka.
-* **Tiered Hybrid Fraud Risk Evaluation**: Combines deterministic velocity and volume rules (`RuleBasedFraudRiskEvaluator`) with local **Ollama** LLM behavioral reasoning (`SpringAiFraudRiskEvaluator`) to balance low-latency alerting with deep contextual analysis.
-* **Event-Driven Messaging (Apache Kafka 4 / KRaft)**:
-    * Dedicated scheduled outbox relay (`OutboxPublisherJob`) polls pending events and publishes them with `acks=all`
-      and idempotent producer guarantees, partitioned by `account_number` for strict per-account ordering.
-    * Environment-aware Spring Profiles (`default` for local Docker KRaft Kafka; `prod` for **`SASL_SSL` + `OAUTHBEARER`
-      ** client authentication).
-* **Database Evolution (Flyway)**: Version-controlled schema migrations (`V1`, `V2`) with Hibernate `ddl-auto=validate`
-  enforcement against Microsoft SQL Server 2022.
-* **Standardized API Error Handling (RFC 9457)**: Global `@RestControllerAdvice` returning structured `ProblemDetail`
-  payloads for domain exceptions (`AccountNotFoundException`, `InsufficientFundsException`).
+* **Java 21 & Spring Boot 4.x**: Layered architecture using Java records for DTOs and Kafka event payloads.
+* **Concurrency & Deadlock Prevention**:
+    * Uses `PESSIMISTIC_WRITE` row locks (`@Lock(LockModeType.PESSIMISTIC_WRITE)`) to prevent double-spending and lost updates.
+    * Sorts source and target `account_number` values before locking rows so bidirectional concurrent transfers (A→B and B→A at the same time) cannot deadlock.
+* **ACID Transfers**: Executes balance updates inside `Isolation.REPEATABLE_READ` transactions with UTC `Instant` timestamps.
+* **Transactional Outbox**: Writes `TransferCompletedEvent` rows to `outbox_events` inside the same SQL transaction as the balance update, avoiding dual-write issues between SQL Server and Kafka.
+* **Hybrid Fraud Scoring**: Evaluates transfers using deterministic velocity/volume rules (`RuleBasedFraudRiskEvaluator`) and routes medium-risk transfers to a local **Ollama** model (`SpringAiFraudRiskEvaluator`) for deeper analysis.
+* **Apache Kafka (KRaft)**:
+    * Scheduled relay (`OutboxPublisherJob`) polls `PENDING` outbox rows and publishes them with `acks=all` and idempotent producer settings, partitioned by `account_number` to preserve per-account ordering.
+    * Supports environment profiles (`default` for local Docker KRaft Kafka; `prod` for `SASL_SSL` + `OAUTHBEARER` authentication).
+* **Database Migrations (Flyway)**: Versioned SQL migrations (`V1`, `V2`) against Microsoft SQL Server 2022 with `ddl-auto=validate`.
+* **Error Handling**: Global `@RestControllerAdvice` returning RFC 9457 `ProblemDetail` responses (`AccountNotFoundException`, `InsufficientFundsException`).
 
 ---
 
-## Tiered Fraud Risk Scoring Engine
+## Fraud Risk Scoring
 
-Transfers are evaluated in real time against single-transaction amounts and 1-hour rolling account velocity metrics before deciding whether to short-circuit or invoke the local Ollama LLM:
+Transfers are checked in real time against single-transfer amounts and 1-hour rolling account activity before deciding whether to call the local Ollama LLM:
 
-| Risk Tier | Base Score | Single Transfer Amount | 1-Hour Rolling Volume | 1-Hour Transfer Count | Routing & Action |
+| Risk Tier | Base Score | Single Transfer Amount | 1-Hour Rolling Volume | 1-Hour Transfer Count | Action |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **HIGH** | `85` | `>= 5000.00` | `>= 10000.00` | `>= 5` transfers | Immediate deterministic alert persisted to `fraud_alerts` (bypasses LLM latency) |
-| **MEDIUM** | `55` | `1500.00` – `4999.99` | `4000.00` – `9999.99` | `3` – `4` transfers | Routed to local **Ollama** (`llama3.2`) for structured JSON behavioral analysis |
-| **LOW** | `15` | `< 1500.00` | `< 4000.00` | `< 3` transfers | Approved immediately as baseline activity |
+| **HIGH** | `85` | `>= 5000.00` | `>= 10000.00` | `>= 5` transfers | Flagged immediately in `fraud_alerts` (skips LLM) |
+| **MEDIUM** | `55` | `1500.00` – `4999.99` | `4000.00` – `9999.99` | `3` – `4` transfers | Sent to local **Ollama** (`llama3.2`) for JSON risk analysis |
+| **LOW** | `15` | `< 1500.00` | `< 4000.00` | `< 3` transfers | Approved immediately |
 
-### Evaluation & Resilience Rules
+### Evaluation & Fallback Rules
 
-* **Top-Down Precedence:** Rules are evaluated strictly from `HIGH` to `LOW` using `>=` thresholds; triggering any single condition within a tier immediately assigns that risk level.
-* **Fail-Fast LLM Resilience (`max-attempts: 1`):** Spring AI is configured with single-attempt execution (`10s` connect timeout, `60s` read timeout) and bounded token generation (`num-predict: 120`, `num-ctx: 2048`, `temperature: 0.1`, `format: json`) so slow or unavailable inference never blocks the manual-acknowledgment Kafka consumer (`finflow-ai-fraud-detector`).
-* **Automatic Deterministic Fallback:** If the local **Ollama** instance (`http://localhost:11434`) is unreachable, times out, or fails structured JSON parsing during a `MEDIUM`-risk evaluation, the engine immediately falls back to `RuleBasedFraudRiskEvaluator` (`score: 55`, `level: MEDIUM`) and commits the Kafka offset safely without data loss.
+* **Top-Down Precedence:** Rules run from `HIGH` to `LOW` using `>=` thresholds; matching any single condition in a tier assigns that risk level.
+* **Fail-Fast LLM Timeouts (`max-attempts: 1`):** Spring AI is configured with a single attempt (`10s` connect timeout, `60s` read timeout) and bounded output (`num-predict: 120`, `num-ctx: 2048`, `temperature: 0.1`, `format: json`) so slow inference never blocks the manual-acknowledgment Kafka consumer (`finflow-ai-fraud-detector`).
+* **Deterministic Fallback:** If **Ollama** (`http://localhost:11434`) is unreachable, times out, or returns invalid JSON on a `MEDIUM` transfer, the service falls back to `RuleBasedFraudRiskEvaluator` (`score: 55`, `level: MEDIUM`) and commits the Kafka offset safely.
 
 ---
 
-## Domain & Outbox Architecture Schema
+## Database Schema
 
-### 1. `accounts` Table
+### 1. `accounts`
 
-Tracks active account balances and concurrency metadata:
+Stores account balances and optimistic lock versions:
 
-* `id` (`VARCHAR(36)`, Primary Key) — UUID identifier.
-* `account_number` (`VARCHAR(20)`, Unique, Indexed) — Public routing account identifier.
-* `owner_name` (`VARCHAR(255)`) — Account holder metadata.
-* `balance` (`DECIMAL(18,2)`) — Active fractional currency balance.
-* `version` (`BIGINT`) — Optimistic concurrency tracker.
+* `id` (`VARCHAR(36)`, Primary Key) - UUID identifier.
+* `account_number` (`VARCHAR(20)`, Unique, Indexed) - Public account number.
+* `owner_name` (`VARCHAR(255)`) - Account holder name.
+* `balance` (`DECIMAL(18,2)`) - Current balance.
+* `version` (`BIGINT`) - Optimistic locking version.
 
-### 2. `transactions` Table
+### 2. `transactions`
 
-Immutable accounting audit ledger:
+Records completed and failed transfers:
 
-* `id` (`VARCHAR(36)`, Primary Key) — Transaction receipt UUID.
-* `source_account_number` (`VARCHAR(20)`) — Originating account routing number.
-* `target_account_number` (`VARCHAR(20)`) — Destination account routing number.
-* `amount` (`DECIMAL(18,2)`) — Transferred currency value.
-* `timestamp` (`DATETIME2`) — UTC execution timestamp.
-* `status` (`VARCHAR(50)`) — Execution state (`SUCCESS`, `FAILED`).
+* `id` (`VARCHAR(36)`, Primary Key) - Transaction UUID.
+* `source_account_number` (`VARCHAR(20)`) - Sender account number.
+* `target_account_number` (`VARCHAR(20)`) - Receiver account number.
+* `amount` (`DECIMAL(18,2)`) - Transfer amount.
+* `timestamp` (`DATETIME2`) - UTC execution timestamp.
+* `status` (`VARCHAR(50)`) - Execution status (`SUCCESS`, `FAILED`).
 
-### 3. `outbox_events` Table
+### 3. `outbox_events`
 
-Transactional event staging log ensuring at-least-once Kafka delivery:
+Stores pending events to be published to Kafka:
 
-* `id` (`VARCHAR(36)`, Primary Key) — Outbox event UUID.
-* `aggregate_type` (`VARCHAR(50)`) — Domain aggregate category (e.g., `ACCOUNT`).
-* `aggregate_id` (`VARCHAR(36)`) — Kafka partition key (`source_account_number`).
-* `event_type` (`VARCHAR(100)`) — Event schema identifier (`TransferCompletedEvent`).
-* `payload` (`NVARCHAR(MAX)`) — Serialized JSON event payload.
-* `status` (`VARCHAR(20)`) — Relay state (`PENDING`, `PUBLISHED`).
-* `created_at` / `published_at` (`DATETIME2`) — Lifecycle audit timestamps.
+* `id` (`VARCHAR(36)`, Primary Key) - Outbox event UUID.
+* `aggregate_type` (`VARCHAR(50)`) - Aggregate name (e.g., `ACCOUNT`).
+* `aggregate_id` (`VARCHAR(36)`) - Kafka partition key (`source_account_number`).
+* `event_type` (`VARCHAR(100)`) - Event name (`TransferCompletedEvent`).
+* `payload` (`NVARCHAR(MAX)`) - Serialized JSON payload.
+* `status` (`VARCHAR(20)`) - Relay status (`PENDING`, `PUBLISHED`).
+* `created_at` / `published_at` (`DATETIME2`) - Lifecycle timestamps.
 
 ---
 
@@ -140,24 +123,25 @@ docker compose up -d
 
 ---
 
-## ⚙️ Configuration & Environment Variables
+## Configuration & Environment Variables
 
 ### Environment Overrides
 
 | Variable | Default Value | Description |
 | :--- | :--- | :--- |
-| `DB_USERNAME` | `SA` | SQL Server authentication username |
-| `DB_PASSWORD` | `Password123` | SQL Server authentication password |
-| `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Apache Kafka broker connection address |
+| `DB_USERNAME` | `SA` | SQL Server username |
+| `DB_PASSWORD` | `Password123` | SQL Server password |
+| `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Kafka broker address |
 
-### Spring AI & Ollama Tuning (`application.yml`)
+### Spring AI & Ollama Settings (`application.yml`)
 
-* **Automatic Model Provisioning (`pull-model-strategy: when_missing`):** On startup, Spring AI checks the local Ollama instance (`http://localhost:11434`) and automatically pulls `llama3.2` if it is not yet cached. *(Note: The initial startup may take a few minutes depending on download speed while the model image is fetched.)*
-* **Deterministic & Memory-Bounded Inference:** Configured with `temperature: 0.1` and `format: json` for reliable structured output, alongside `num-predict: 120` (output token cap), `num-ctx: 2048` (reduced KV-cache RAM footprint), and `keep-alive: 10m` to prevent cold-start delays between bursts.
-* **Manual Kafka Acknowledgment:** Consumer group `finflow-ai-fraud-detector` runs with `enable-auto-commit: false` and `ack-mode: manual`, ensuring offsets are committed only after fraud evaluation and alert persistence succeed.
+* **Auto-Pull Model (`pull-model-strategy: when_missing`):** On startup, Spring AI checks Ollama (`http://localhost:11434`) and pulls `llama3.2` automatically if it isn't cached yet.
+* **Inference & Memory Tuning:** Configured with `temperature: 0.1` and `format: json` for reliable JSON output, `num-predict: 120` (caps response length), `num-ctx: 2048`, and `keep-alive: 10m` to avoid model cold-start delays between bursts.
+* **Manual Kafka Offset Commits:** Consumer group `finflow-ai-fraud-detector` uses `enable-auto-commit: false` and `ack-mode: manual` so offsets are committed only after fraud scoring and alert persistence succeed.
 
 ---
-## REST API Specifications
+
+## API Endpoints
 
 ### Execute Peer-to-Peer Transfer
 
@@ -228,11 +212,11 @@ docker exec -it finflow-kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstr
 
 ---
 
-## 🧪 Testing
+## Testing
 
 The test suite combines fast **JUnit 5 + Mockito** unit tests (including `SpringAiFraudRiskEvaluatorTest` for structured
 LLM output and fallback verification) with full **Testcontainers** integration tests (`FraudConsumerIntegrationTest`
-and concurrency stress tests) backed by ephemeral SQL Server and Kafka containers.
+and concurrency stress tests) backed by docker-based SQL Server and Kafka containers.
 
 Run the full unit and integration test suite:
 
@@ -248,26 +232,26 @@ mvn test
 
 ---
 
-## Production Roadmap
+## Roadmap
 
-### Phase 2: Automated Integration & Concurrency Verification (`Testcontainers`)
-* [x] **Containerized Infrastructure**: Spin up ephemeral **Microsoft SQL Server 2022** and **Apache Kafka 3.9 (KRaft)** instances via JUnit 5 `@Testcontainers` with automatic Flyway migration execution.
-* [x] **Bidirectional Concurrency Stress Suite**: Execute multi-threaded transfers (`ACC123 <-> ACC456`) synchronized via `CountDownLatch` to prove deterministic lock ordering prevents deadlocks and double-spending under high load.
-* [x] **End-to-End Outbox Verification**: Assert atomic ledger-to-outbox persistence, rollback integrity on insufficient funds, and asynchronous relay delivery to `finflow.transfers.completed` using **Awaitility**.
+### Phase 2: Integration & Concurrency Testing (`Testcontainers`)
+* [x] **Containerized Infrastructure**: Spin up **Microsoft SQL Server 2022** and **Apache Kafka 3.9 (KRaft)** via JUnit 5 `@Testcontainers` with automatic Flyway migrations.
+* [x] **Bidirectional Concurrency Tests**: Run multi-threaded transfers (`ACC123 <-> ACC456`) synchronized with `CountDownLatch` to verify that sorted lock ordering prevents deadlocks and double-spending under load.
+* [x] **End-to-End Outbox Verification**: Verify atomic ledger-to-outbox writes, rollback on insufficient funds, and async delivery to `finflow.transfers.completed` using **Awaitility**.
 
-### Phase 3: Resilient Event Consumption & Spring AI Anomaly Detection
-* [x] **Resilient Kafka Consumer (`TransactionAnomalyConsumer`)**: Consume `TransferCompletedEvent` messages with manual offset commits (`ack-mode: manual`), non-blocking retry topics (`@RetryableTopic`), and Dead Letter Topic (`finflow.transfers.completed-dlt`) routing.
-* [x] **Consumer Idempotency & Velocity Context**: Persist alerts into a Flyway-managed `fraud_alerts` table (`V3`) with unique transaction constraints while querying 1-hour account transfer velocity to enrich risk evaluation.
-* [x] **LLM Risk Scoring (`Spring AI`)**: Integrate `ChatClient` (backed by local **Ollama** in Docker Compose or **OpenAI**) with structured output mapping into an immutable `FraudAssessment` Java Record (`riskScore >= 75` triggers high-risk alerts).
+### Phase 3: Kafka Consumer & Spring AI Fraud Detection
+* [x] **Resilient Kafka Consumer (`TransactionAnomalyConsumer`)**: Consumes `TransferCompletedEvent` messages with manual offset commits (`ack-mode: manual`), non-blocking retry topics (`@RetryableTopic`), and a Dead Letter Topic (`finflow.transfers.completed-dlt`).
+* [x] **Consumer Idempotency & Account Velocity**: Saves alerts into a Flyway-managed `fraud_alerts` table (`V3`) with a unique transaction constraint while querying 1-hour account transfer velocity for risk scoring.
+* [x] **LLM Risk Scoring (`Spring AI`)**: Uses `ChatClient` (local **Ollama** or **OpenAI**) mapped to a `FraudAssessment` Java record (`riskScore >= 75` triggers high-risk alerts).
 
-### Phase 4: API Hardening & Cloud-Native Readiness — Next Steps
-* [x] **HTTP Idempotency Keys**: Enforce a client-generated `Idempotency-Key` header on `POST /api/v1/transfers` backed by a `V4` persistence table to return cached responses for retried client requests without duplicate ledger debits.
-* [ ] **Observability & Distributed Tracing**: Export OpenTelemetry traces, Micrometer metrics (outbox lag, LLM latency, fallback rate, and fraud alert counts), and Prometheus/Grafana dashboards.
-* [ ] **Resilience4j Circuit Breaker**: Wrap external LLM calls with explicit circuit-breaking and bulkhead isolation to short-circuit immediately during prolonged Ollama/provider outages.
+### Phase 4: API Hardening & Observability
+* [x] **HTTP Idempotency Keys**: Supports a client-supplied `Idempotency-Key` header on `POST /api/v1/transfers` backed by a `V4` table so retried requests return cached responses without duplicate debits.
+* [ ] **Observability & Tracing**: Export OpenTelemetry traces, Micrometer metrics (outbox lag, LLM latency, fallback rate, fraud alert counts), and Prometheus/Grafana dashboards.
+* [ ] **Resilience4j Circuit Breaker**: Wrap LLM calls with circuit-breaking and bulkhead isolation to fail fast during prolonged Ollama outages.
 
-### Phase 5: Interactive AI Customer Support Assistant (`Spring AI` + Tool Calling) — Next Steps
-* [x] **Dedicated Support `ChatClient` & Sliding-Window Memory (`OllamaClientConfig`)**: Configured an isolated `supportChatClient` bean overriding global JSON options for natural conversational text (`temperature: 0.2`, `num-predict: 350`, `num-ctx: 2048`), wired with `MessageChatMemoryAdvisor` and a 10-message `MessageWindowChatMemory` keyed by `conversationId`.
-* [x] **Account-Scoped & Deterministic Tool Calling (`BankingSupportTools`)**: Exposed read-only SQL Server tools (`getAccountBalance`, `getRecentTransactions`, `checkRecentFraudAlerts`) bound via `ToolContext` to the caller's verified `accountNumber`, plus `simulateTransferRisk` to offload `BigDecimal` fraud-tier calculations deterministically from `llama3.2` to Java.
-* [x] **System Guardrails & Anti-Hallucination Rules**: Enforced strict scope, cross-account privacy boundaries, and tool-first accuracy instructions preventing threshold guessing or raw tool-JSON output leakage.
-* [x] **Resilient Support Chat Endpoint (`POST /api/v1/support/chat`)**: Implemented `SupportChatController` and `SupportChatService` with compact-constructor DTO validation (`SupportChatRequest` / `SupportChatResponse`), fail-fast Ollama timeout handling, and graceful fallback responses.
-* [ ] **Automated Verification Suite (`BankingSupportToolsTest`, `SupportChatServiceTest`, `SupportChatControllerTest`)**: Unit-test `ToolContext` account isolation, SQL Server data formatting, deterministic risk simulation thresholds (`HIGH`/`MEDIUM`/`LOW`), Ollama timeout fallback resilience, and `MockMvc` endpoint validation.
+### Phase 5: AI Customer Support Assistant (`Spring AI` + Tool Calling)
+* [x] **Support `ChatClient` & Window Memory (`OllamaClientConfig`)**: Configured a separate `supportChatClient` bean for conversational responses (`temperature: 0.2`, `num-predict: 350`, `num-ctx: 2048`) with `MessageChatMemoryAdvisor` and a 10-message `MessageWindowChatMemory` keyed by `conversationId`.
+* [x] **Account-Scoped Support Tools (`BankingSupportTools`)**: Added read-only SQL Server tools (`getAccountBalance`, `getRecentTransactions`, `checkRecentFraudAlerts`) bound via `ToolContext` to the caller's verified `accountNumber`, plus `simulateTransferRisk` to run `BigDecimal` fraud-tier math in Java rather than the LLM.
+* [x] **Prompt Guardrails**: Restricted the assistant to banking support scope, prevented cross-account data access, and instructed it to rely only on tool outputs instead of guessing thresholds.
+* [x] **Support Chat Endpoint (`POST /api/v1/support/chat`)**: Implemented `SupportChatController` and `SupportChatService` with DTO validation (`SupportChatRequest` / `SupportChatResponse`), fail-fast Ollama timeouts, and fallback responses.
+* [ ] **Support Test Suite (`BankingSupportToolTest`, `SupportChatServiceTest`, `SupportChatControllerTest`)**: Unit-test `ToolContext` account isolation, SQL Server result formatting, risk simulation tiers (`HIGH`/`MEDIUM`/`LOW`), Ollama timeout fallback, and `MockMvc` validation.
