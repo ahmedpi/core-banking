@@ -28,7 +28,7 @@ Transfers are checked in real time against single-transfer amounts and 1-hour ro
 | Risk Tier | Base Score | Single Transfer Amount | 1-Hour Rolling Volume | 1-Hour Transfer Count | Action |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **HIGH** | `85` | `>= 5000.00` | `>= 10000.00` | `>= 5` transfers | Flagged immediately in `fraud_alerts` (skips LLM) |
-| **MEDIUM** | `55` | `1500.00` – `4999.99` | `4000.00` – `9999.99` | `3` – `4` transfers | Sent to local **Ollama** (`llama3.2`) for JSON risk analysis |
+| **MEDIUM** | `55` | `1500.00` - `4999.99` | `4000.00` - `9999.99` | `3` - `4` transfers | Sent to local **Ollama** (`llama3.2`) for JSON risk analysis |
 | **LOW** | `15` | `< 1500.00` | `< 4000.00` | `< 3` transfers | Approved immediately |
 
 ### Evaluation & Fallback Rules
