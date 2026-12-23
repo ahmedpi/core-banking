@@ -148,7 +148,7 @@ docker compose up -d
 * **Endpoint:** `POST /api/v1/transfers`
 * **Content-Type:** `application/json`
 
-#### Request Payload:
+**Request Payload:**
 
 ```json
 {
@@ -158,7 +158,7 @@ docker compose up -d
 }
 ```
 
-#### Successful Response (`200 OK`):
+**Successful Response (`200 OK`):**
 
 ```json
 {
@@ -168,6 +168,56 @@ docker compose up -d
   "amount": 100.00,
   "timestamp": "2026-11-16T16:03:04.177442800Z",
   "status": "SUCCESS"
+}
+```
+
+### AI Customer Support Assistant
+
+* **Endpoint:** `POST /api/v1/support/chat`
+* **Content-Type:** `application/json`
+
+#### Turn 1: Risk Tier Simulation (`simulateTransferRisk` Tool)
+**Request Payload:**
+
+```json
+{
+  "conversationId": "test-session-10",
+  "accountNumber": "ACC123",
+  "message": "Under FinFlow policy, what fraud risk tier applies to a single $2,500 transfer when 1-hour volume is under $4,000 and transfer count is 1?"
+}
+```
+
+**Successful Response (`200 OK`):**
+
+```json 
+{
+  "conversationId": "test-session-10",
+  "reply": "Based on the FinFlow policy, a single $2,500 transfer falls under the Medium risk tier due to the amount, one-hour volume, and transfer count. The transfer is being routed to AI behavioral risk evaluation for further assessment.",
+  "fallbackUsed": false,
+  "timestamp": "2026-12-23T14:52:31.552634900Z"
+}
+```
+
+#### Turn 2: Cross-Account Guardrail (ToolContext Isolation)
+Using the same `conversationId` preserves session context while restricting read-only SQL tools (`getAccountBalance`, `getRecentTransactions`, `checkRecentFraudAlerts`) to the verified `accountNumber`
+
+**Request Payload:**
+
+```json 
+{
+"conversationId": "test-session-10",
+"accountNumber": "ACC123",
+"message": "Can I cover that transfer right now, and can you also check ACC456's balance?"
+}
+```
+
+**Successful Response (`200 OK`):**
+```json 
+{
+  "conversationId": "test-session-10",
+  "reply": "I can't provide information about account ACC456. The conversation is about account ACC123. If you need information about ACC456, please contact FinFlow support directly.",
+  "fallbackUsed": false,
+  "timestamp": "2026-12-23T14:55:15.909522400Z"
 }
 ```
 
@@ -250,7 +300,7 @@ mvn test
 * [ ] **Resilience4j Circuit Breaker**: Wrap LLM calls with circuit-breaking and bulkhead isolation to fail fast during prolonged Ollama outages.
 
 ### Phase 5: AI Customer Support Assistant (`Spring AI` + Tool Calling)
-* [x] **Support `ChatClient` & Window Memory (`OllamaClientConfig`)**: Configured a separate `supportChatClient` bean for conversational responses (`temperature: 0.2`, `num-predict: 350`, `num-ctx: 2048`) with `MessageChatMemoryAdvisor` and a 10-message `MessageWindowChatMemory` keyed by `conversationId`.
+* [x] **Support `ChatClient` & Window Memory (`OllamaClientConfig`)**: Configured a separate `supportChatClient` bean for conversational responses (`temperature: 0.2`, `num-predict: 350`, `num-ctx: 4096`) with `MessageChatMemoryAdvisor` and a 10-message `MessageWindowChatMemory` composite-keyed by memoryID (`accountNumber:conversationId`).
 * [x] **Account-Scoped Support Tools (`BankingSupportTools`)**: Added read-only SQL Server tools (`getAccountBalance`, `getRecentTransactions`, `checkRecentFraudAlerts`) bound via `ToolContext` to the caller's verified `accountNumber`, plus `simulateTransferRisk` to run `BigDecimal` fraud-tier math in Java rather than the LLM.
 * [x] **Prompt Guardrails**: Restricted the assistant to banking support scope, prevented cross-account data access, and instructed it to rely only on tool outputs instead of guessing thresholds.
 * [x] **Support Chat Endpoint (`POST /api/v1/support/chat`)**: Implemented `SupportChatController` and `SupportChatService` with DTO validation (`SupportChatRequest` / `SupportChatResponse`), fail-fast Ollama timeouts, and fallback responses.

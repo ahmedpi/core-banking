@@ -40,7 +40,7 @@ public class OllamaClientConfig {
         OllamaChatOptions.Builder chatOptionsBuilder = OllamaChatOptions.builder()
                 .temperature(0.2)
                 .numPredict(350) //cap on output tokens
-                .numCtx(2048)
+                .numCtx(4096)
                 .format(""); //override the global json format from application.yml
 
         return chatClientBuilder
