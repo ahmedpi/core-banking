@@ -1,6 +1,8 @@
 package com.ahmed.corebanking.service;
 
 import com.ahmed.corebanking.domain.Account;
+import com.ahmed.corebanking.domain.Transaction;
+import com.ahmed.corebanking.domain.TransactionStatus;
 import com.ahmed.corebanking.repository.AccountRepository;
 import com.ahmed.corebanking.repository.FraudAlertRepository;
 import com.ahmed.corebanking.repository.TransactionRepository;
@@ -15,6 +17,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.chat.model.ToolContext;
 
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -36,13 +40,7 @@ public class BankingSupportToolTest {
 
     private ToolContext toolContext;
 
-    //security/context isolation
-    //-what happens if someone tries to call a Tool without valid ToolContext or accountNumber?
-    //-it should fail fast rather than defaulting or leaking data
-
-    //data formatting and edge cases
-    //-does getAccountBalance format the owner name and balance cleanly and handle missing account gracefully?
-    //-Does getRecentTransactions properly label outgoing (SENT to) vs. incoming (RECEIVED from) transfers and handle an empty list?
+    //TODO
     //-Does checkRecentFraudAlerts filter out clean transactions without throwing a NullPointerException when none are flagged?
 
     // Deterministic Math (simulateTransferRisk):
@@ -96,7 +94,7 @@ public class BankingSupportToolTest {
                 () -> assertThrows(IllegalStateException.class, () -> bankingSupportTools.getRecentTransactions(nullContext)),
                 () -> assertThrows(IllegalStateException.class, () -> bankingSupportTools.checkRecentFraudAlerts(nullContext))
         );
-        
+
         Mockito.verifyNoInteractions(accountRepository, transactionRepository, fraudAlertRepository);
 
         ToolContext blankAccountNumberContext = new ToolContext(Map.of(BankingSupportTools.ACCOUNT_NUMBER_KEY, "   "));
@@ -107,5 +105,65 @@ public class BankingSupportToolTest {
         );
 
         Mockito.verifyNoInteractions(accountRepository, transactionRepository, fraudAlertRepository);
+    }
+
+    @Test
+    void shouldFormatOutgoingAndIncomingRecentTransactions() {
+        List<Transaction> transactionList = List.of(
+                createSampleTransaction("ACC123", "ACC456", new BigDecimal("500.00"), Instant.now()),
+                createSampleTransaction("ACC456", "ACC123", new BigDecimal("100.00"), Instant.now()),
+                createSampleTransaction("ACC123", "ACC456", new BigDecimal("150.00"), Instant.now()),
+                createSampleTransaction("ACC123", "ACC456", new BigDecimal("120.00"), Instant.now()),
+                createSampleTransaction("ACC456", "ACC123", new BigDecimal("50.00"), Instant.now())
+        );
+
+        Mockito.when(transactionRepository.findRecentTransactions(Mockito.eq("ACC123"), Mockito.eq(30))).thenReturn(transactionList);
+
+        String response = bankingSupportTools.getRecentTransactions(toolContext);
+
+        Assertions.assertAll(
+                () -> Assertions.assertTrue(response.contains("SENT to ACC456")),
+                () -> Assertions.assertTrue(response.contains("Amount: $500.00")),
+                () -> Assertions.assertTrue(response.contains("RECEIVED from ACC456")),
+                () -> Assertions.assertTrue(response.contains("Amount: $100.00")),
+                () -> Assertions.assertTrue(response.contains("Status: SUCCESS"))
+        );
+    }
+
+    private Transaction createSampleTransaction(String source, String target, BigDecimal amount, Instant time) {
+        return Transaction.builder().sourceAccountNumber(source)
+                .targetAccountNumber(target)
+                .amount(amount)
+                .status(TransactionStatus.SUCCESS)
+                .timestamp(time)
+                .build();
+    }
+
+    @Test
+    void shouldReturnNoTransactionsMessageWhenRecentHistoryIsEmpty() {
+        Mockito.when(transactionRepository.findRecentTransactions(Mockito.eq("ACC123"), Mockito.eq(30))).thenReturn(List.of());
+
+        String response = bankingSupportTools.getRecentTransactions(toolContext);
+
+        Assertions.assertEquals("No transactions found for account ACC123 in the last 30 days", response);
+    }
+
+    @Test
+    void shouldLimitRecentTransactionsToFiveResults() {
+        List<Transaction> transactionList = List.of(
+                createSampleTransaction("ACC123", "ACC456", new BigDecimal("300.00"), Instant.now()),
+                createSampleTransaction("ACC456", "ACC123", new BigDecimal("100.00"), Instant.now()),
+                createSampleTransaction("ACC123", "ACC456", new BigDecimal("200.00"), Instant.now()),
+                createSampleTransaction("ACC123", "ACC456", new BigDecimal("180.00"), Instant.now()),
+                createSampleTransaction("ACC123", "ACC456", new BigDecimal("120.00"), Instant.now()),
+                createSampleTransaction("ACC456", "ACC123", new BigDecimal("50.00"), Instant.now())
+        );
+
+        Mockito.when(transactionRepository.findRecentTransactions(Mockito.eq("ACC123"), Mockito.eq(30))).thenReturn(transactionList);
+
+        String response = bankingSupportTools.getRecentTransactions(toolContext);
+
+        Assertions.assertEquals(5, response.split("\n").length);
+        Assertions.assertFalse(response.contains("$50.00"));
     }
 }
